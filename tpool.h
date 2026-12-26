@@ -38,6 +38,23 @@
  *     knows when every covered order has been served
  *   - a flag telling the threads to shut down
  */
+typedef struct OrderState {
+    Order *raw_order;
+    struct OrderState *next;
+} OrderState;
+
+typedef enum {
+    JOB_SOUP,
+    JOB_NOODLE,
+    JOB_TOPPING
+} JobType;
+
+typedef struct Job {
+    JobType type;
+    OrderState *os;
+    int bowl_id;
+    struct Job *next;
+} Job;
 struct tpool {
     pthread_t frontend;
     pthread_t *workers;
@@ -46,6 +63,11 @@ struct tpool {
     pthread_mutex_t lock;
     pthread_cond_t order_cv;
     pthread_cond_t job_cv;
+
+    OrderState *order_head;
+    OrderState *order_tail;
+    Job *job_head;
+    Job *job_tail;
 
     bool shutdown;
 };

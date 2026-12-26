@@ -11,6 +11,7 @@
 #include "tpool.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 /* Incomplete starter. Define struct tpool and implement all four APIs. */
@@ -31,14 +32,51 @@
  * served. Idle threads must sleep on a condition variable (C4), and a
  * worker never blocks waiting for soup (C5).
  */
+static void enqueue_job_locked(struct tpool *pool, JobType type, OrderState *os, int bowl_id) {
+    Job *job = malloc(sizeof(Job));
+    if (!job) return;
+
+    job->type = type;
+    job->os = os;
+    job->bowl_id = bowl_id;
+    job->next = NULL;
+
+    if (pool->job_tail) {
+        pool->job_tail->next = job;
+    } else {
+        pool->job_head = job;
+    }
+    pool->job_tail = job;
+}
+
 static void *frontend_loop(void *arg) {
     struct tpool *pool = (struct tpool *)arg;
+    while (1) {
+        pthread_mutex_lock(&pool->lock);
+        while (pool->order_head == NULL && !pool->shutdown) {
+            pthread_cond_wait(&pool->order_cv, &pool->lock);
+        }
+        if (pool->order_head == NULL && pool->shutdown) {
+            pthread_mutex_unlock(&pool->lock);
+            break;
+        }
 
-    pthread_mutex_lock(&pool->lock);
-    while (!pool->shutdown) {
-        pthread_cond_wait(&pool->order_cv, &pool->lock);
+        OrderState *os = pool->order_head;
+        pool->order_head = os->next;
+        if (pool->order_head == NULL) {
+            pool->order_tail = NULL;
+        }
+        os->next = NULL;
+
+        enqueue_job_locked(pool, JOB_SOUP, os, -1);
+        for (int i = 0; i < os->raw_order->num_bowls; i++) {
+            enqueue_job_locked(pool, JOB_NOODLE, os, i);
+            enqueue_job_locked(pool, JOB_TOPPING, os, i);
+        }
+
+        pthread_cond_broadcast(&pool->job_cv);
+        pthread_mutex_unlock(&pool->lock);
     }
-    pthread_mutex_unlock(&pool->lock);
 
     return NULL;
 }
@@ -46,11 +84,31 @@ static void *frontend_loop(void *arg) {
 static void *worker_loop(void *arg) {
     struct tpool *pool = (struct tpool *)arg;
 
-    pthread_mutex_lock(&pool->lock);
-    while (!pool->shutdown) {
-        pthread_cond_wait(&pool->job_cv, &pool->lock);
+    while (1) {
+        pthread_mutex_lock(&pool->lock);
+        while (pool->job_head == NULL && !pool->shutdown) {
+            pthread_cond_wait(&pool->job_cv, &pool->lock);
+        }
+        if (pool->job_head == NULL && pool->shutdown) {
+            pthread_mutex_unlock(&pool->lock);
+            break;
+        }
+
+        Job *job = pool->job_head;
+        pool->job_head = job->next;
+        if (pool->job_head == NULL) {
+            pool->job_tail = NULL;
+        }
+        pthread_mutex_unlock(&pool->lock);
+
+        // 驗證用
+        const char *type_str = (job->type == JOB_SOUP) ? "SOUP" :
+                               (job->type == JOB_NOODLE) ? "NOODLE" : "TOPPING";
+        fprintf(stderr, "[worker] order=%d type=%s bowl=%d\n",
+                job->os->raw_order->order_id, type_str, job->bowl_id);
+
+        free(job);
     }
-    pthread_mutex_unlock(&pool->lock);
 
     return NULL;
 }
@@ -93,9 +151,19 @@ void tpool_order(struct tpool *pool, Order *order)
      * allocation is fine.
      * The pool only borrows the order: never free or modify it (C8).
      */
-    (void)pool;
-    (void)order;
-    abort();
+    OrderState *os = calloc(1, sizeof(OrderState));
+    if (!os) return;
+    os->raw_order = order;
+
+    pthread_mutex_lock(&pool->lock);
+    if (pool->order_tail) {
+        pool->order_tail->next = os;
+    } else {
+        pool->order_head = os;
+    }
+    pool->order_tail = os;
+    pthread_cond_signal(&pool->order_cv);
+    pthread_mutex_unlock(&pool->lock);
 }
 
 void tpool_synchronize(struct tpool *pool)
@@ -107,7 +175,6 @@ void tpool_synchronize(struct tpool *pool)
      * Remember: empty queues do not mean every order has been served.
      */
     (void)pool;
-    abort();
 }
 
 void tpool_destroy(struct tpool *pool)
