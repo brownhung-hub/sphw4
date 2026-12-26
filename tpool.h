@@ -38,8 +38,18 @@
  *     knows when every covered order has been served
  *   - a flag telling the threads to shut down
  */
+typedef struct {
+    Noodle noodle;
+    Topping topping;
+    bool noodle_ready;
+    bool topping_ready;
+    bool claimed;
+} BowlState;
 typedef struct OrderState {
     Order *raw_order;
+    Soup soup;
+    bool soup_ready;
+    BowlState *bowls;
     struct OrderState *next;
 } OrderState;
 

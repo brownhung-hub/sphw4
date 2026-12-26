@@ -101,13 +101,66 @@ static void *worker_loop(void *arg) {
         }
         pthread_mutex_unlock(&pool->lock);
 
-        // 驗證用
-        const char *type_str = (job->type == JOB_SOUP) ? "SOUP" :
-                               (job->type == JOB_NOODLE) ? "NOODLE" : "TOPPING";
-        fprintf(stderr, "[worker] order=%d type=%s bowl=%d\n",
-                job->os->raw_order->order_id, type_str, job->bowl_id);
-
+        OrderState *os = job->os;
+        Order *raw = os->raw_order;
+        int bowl_id = job->bowl_id;
+        JobType type = job->type;
         free(job);
+        
+        Soup soup_val = 0;
+        Noodle noodle_val = 0;
+        Topping topping_val = 0;
+
+        if (type == JOB_SOUP) {
+            soup_val = brew_soup(raw);
+        } else if (type == JOB_NOODLE) {
+            noodle_val = cook_noodle(raw, bowl_id);
+        } else {
+            topping_val = cut_topping(raw, bowl_id);
+        }
+
+        int n = raw->num_bowls;
+        int *ready_bowls = malloc(sizeof(int) * (size_t)n);
+        int ready_count = 0;
+
+        pthread_mutex_lock(&pool->lock);
+        if (type == JOB_SOUP) {
+            os->soup = soup_val;
+            os->soup_ready = true;
+            for (int i = 0; i < n; i++) {
+                BowlState *b = &os->bowls[i];
+                if (b->noodle_ready && b->topping_ready && !b->claimed) {
+                    b->claimed = true;
+                    ready_bowls[ready_count++] = i;
+                }
+            }
+        } else if (type == JOB_NOODLE) {
+            BowlState *b = &os->bowls[bowl_id];
+            b->noodle = noodle_val;
+            b->noodle_ready = true;
+            if (os->soup_ready && b->topping_ready && !b->claimed) {
+                b->claimed = true;
+                ready_bowls[ready_count++] = bowl_id;
+            }
+        } else {
+            BowlState *b = &os->bowls[bowl_id];
+            b->topping = topping_val;
+            b->topping_ready = true;
+            if (os->soup_ready && b->noodle_ready && !b->claimed) {
+                b->claimed = true;
+                ready_bowls[ready_count++] = bowl_id;
+            }
+        }
+        Soup shared_soup = os->soup;
+        pthread_mutex_unlock(&pool->lock);
+
+        
+        for (int i = 0; i < ready_count; i++) {
+            int id = ready_bowls[i];
+            BowlState *b = &os->bowls[id];
+            serve(raw, id, b->noodle, shared_soup, b->topping);
+        }
+        free(ready_bowls);
     }
 
     return NULL;
@@ -154,7 +207,12 @@ void tpool_order(struct tpool *pool, Order *order)
     OrderState *os = calloc(1, sizeof(OrderState));
     if (!os) return;
     os->raw_order = order;
-
+    os->soup_ready = false;
+    os->bowls = calloc((size_t)order->num_bowls, sizeof(BowlState));
+    if (!os->bowls) {
+        free(os);
+        return;
+    }
     pthread_mutex_lock(&pool->lock);
     if (pool->order_tail) {
         pool->order_tail->next = os;
