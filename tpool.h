@@ -50,6 +50,7 @@ typedef struct OrderState {
     Soup soup;
     bool soup_ready;
     BowlState *bowls;
+    int bowls_left;
     struct OrderState *next;
 } OrderState;
 
@@ -73,12 +74,14 @@ struct tpool {
     pthread_mutex_t lock;
     pthread_cond_t order_cv;
     pthread_cond_t job_cv;
+    pthread_cond_t sync_cv;
 
     OrderState *order_head;
     OrderState *order_tail;
     Job *job_head;
     Job *job_tail;
 
+    int unfinished_orders;
     bool shutdown;
 };
 

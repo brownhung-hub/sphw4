@@ -159,6 +159,18 @@ static void *worker_loop(void *arg) {
             int id = ready_bowls[i];
             BowlState *b = &os->bowls[id];
             serve(raw, id, b->noodle, shared_soup, b->topping);
+
+            pthread_mutex_lock(&pool->lock);
+            os->bowls_left--;
+            if (os->bowls_left == 0) {
+                free(os->bowls);
+                free(os);
+                pool->unfinished_orders--;
+                if (pool->unfinished_orders == 0) {
+                    pthread_cond_signal(&pool->sync_cv);
+                }
+            }
+            pthread_mutex_unlock(&pool->lock);
         }
         free(ready_bowls);
     }
@@ -185,6 +197,8 @@ struct tpool *tpool_init(int num_threads)
     pthread_mutex_init(&pool->lock, NULL);
     pthread_cond_init(&pool->order_cv, NULL);
     pthread_cond_init(&pool->job_cv, NULL);
+    pthread_cond_init(&pool->sync_cv, NULL);
+    pool->unfinished_orders = 0;
     pool->shutdown = false;
 
     pthread_create(&pool->frontend, NULL, frontend_loop, pool);
@@ -208,6 +222,7 @@ void tpool_order(struct tpool *pool, Order *order)
     if (!os) return;
     os->raw_order = order;
     os->soup_ready = false;
+    os->bowls_left = order->num_bowls;
     os->bowls = calloc((size_t)order->num_bowls, sizeof(BowlState));
     if (!os->bowls) {
         free(os);
@@ -220,6 +235,7 @@ void tpool_order(struct tpool *pool, Order *order)
         pool->order_head = os;
     }
     pool->order_tail = os;
+    pool->unfinished_orders++;
     pthread_cond_signal(&pool->order_cv);
     pthread_mutex_unlock(&pool->lock);
 }
@@ -232,7 +248,13 @@ void tpool_synchronize(struct tpool *pool)
      * touch those orders again (R11).
      * Remember: empty queues do not mean every order has been served.
      */
-    (void)pool;
+    if (!pool) return;
+
+    pthread_mutex_lock(&pool->lock);
+    while (pool->unfinished_orders > 0) {
+        pthread_cond_wait(&pool->sync_cv, &pool->lock);
+    }
+    pthread_mutex_unlock(&pool->lock);
 }
 
 void tpool_destroy(struct tpool *pool)
@@ -255,7 +277,7 @@ void tpool_destroy(struct tpool *pool)
     for (int i = 0; i < pool->num_threads; i++) {
         pthread_join(pool->workers[i], NULL);
     }
-
+    pthread_cond_destroy(&pool->sync_cv);
     pthread_cond_destroy(&pool->order_cv);
     pthread_cond_destroy(&pool->job_cv);
     pthread_mutex_destroy(&pool->lock);
