@@ -31,6 +31,29 @@
  * served. Idle threads must sleep on a condition variable (C4), and a
  * worker never blocks waiting for soup (C5).
  */
+static void *frontend_loop(void *arg) {
+    struct tpool *pool = (struct tpool *)arg;
+
+    pthread_mutex_lock(&pool->lock);
+    while (!pool->shutdown) {
+        pthread_cond_wait(&pool->order_cv, &pool->lock);
+    }
+    pthread_mutex_unlock(&pool->lock);
+
+    return NULL;
+}
+
+static void *worker_loop(void *arg) {
+    struct tpool *pool = (struct tpool *)arg;
+
+    pthread_mutex_lock(&pool->lock);
+    while (!pool->shutdown) {
+        pthread_cond_wait(&pool->job_cv, &pool->lock);
+    }
+    pthread_mutex_unlock(&pool->lock);
+
+    return NULL;
+}
 
 struct tpool *tpool_init(int num_threads)
 {
@@ -38,7 +61,27 @@ struct tpool *tpool_init(int num_threads)
      * TODO: Allocate and initialize the pool, then create exactly
      * 1 frontend thread and num_threads worker threads (C1).
      */
-    (void)num_threads;
+    struct tpool *pool = calloc(1, sizeof(struct tpool));
+    if (!pool) return NULL;
+
+    pool->num_threads = num_threads;
+    pool->workers = malloc(sizeof(pthread_t) * (size_t)num_threads);
+    if (!pool->workers) {
+        free(pool);
+        return NULL;
+    }
+
+    pthread_mutex_init(&pool->lock, NULL);
+    pthread_cond_init(&pool->order_cv, NULL);
+    pthread_cond_init(&pool->job_cv, NULL);
+    pool->shutdown = false;
+
+    pthread_create(&pool->frontend, NULL, frontend_loop, pool);
+    for (int i = 0; i < num_threads; i++) {
+        pthread_create(&pool->workers[i], NULL, worker_loop, pool);
+    }
+
+    return pool;
     return NULL;
 }
 
@@ -75,6 +118,22 @@ void tpool_destroy(struct tpool *pool)
      * (joining is one common way), and that every resource the pool
      * allocated, including the pool itself, has been released (R12, C7).
      */
-    (void)pool;
-    abort();
+    if (!pool) return;
+
+    pthread_mutex_lock(&pool->lock);
+    pool->shutdown = true;
+    pthread_cond_broadcast(&pool->order_cv);
+    pthread_cond_broadcast(&pool->job_cv);
+    pthread_mutex_unlock(&pool->lock);
+
+    pthread_join(pool->frontend, NULL);
+    for (int i = 0; i < pool->num_threads; i++) {
+        pthread_join(pool->workers[i], NULL);
+    }
+
+    pthread_cond_destroy(&pool->order_cv);
+    pthread_cond_destroy(&pool->job_cv);
+    pthread_mutex_destroy(&pool->lock);
+    free(pool->workers);
+    free(pool);
 }

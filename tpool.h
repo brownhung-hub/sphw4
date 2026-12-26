@@ -13,6 +13,8 @@
 #ifndef HW4_TPOOL_H
 #define HW4_TPOOL_H
 
+#include <pthread.h>
+#include <stdbool.h>
 #include "kitchen.h"
 
 /*
@@ -36,7 +38,17 @@
  *     knows when every covered order has been served
  *   - a flag telling the threads to shut down
  */
-struct tpool;
+struct tpool {
+    pthread_t frontend;
+    pthread_t *workers;
+    int num_threads;
+
+    pthread_mutex_t lock;
+    pthread_cond_t order_cv;
+    pthread_cond_t job_cv;
+
+    bool shutdown;
+};
 
 /* Create 1 frontend thread and num_threads worker threads (1..32). */
 struct tpool *tpool_init(int num_threads);
